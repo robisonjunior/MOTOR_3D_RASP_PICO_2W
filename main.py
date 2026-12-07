@@ -52,7 +52,6 @@ W, H = 160, 240
 buf = bytearray(W * H * 2)
 fb = framebuf.FrameBuffer(buf, W, H, framebuf.RGB565)
 linha_320 = bytearray(320 * 2)
-poly_pts = bytearray(12)
 
 @micropython.viper
 def limpar_gradiente_viper(b: ptr32):
@@ -68,6 +67,62 @@ def limpar_gradiente_viper(b: ptr32):
         for _ in range(80):
             b[idx] = c32
             idx += 1
+
+@micropython.viper
+def preencher_triangulo_viper(b: ptr16, x0: int, y0: int, x1: int, y1: int, x2: int, y2: int, cor: int):
+    # Ordena os vertices por Y crescente (y0 <= y1 <= y2)
+    t: int = 0
+    if y0 > y1:
+        t = y0; y0 = y1; y1 = t
+        t = x0; x0 = x1; x1 = t
+    if y1 > y2:
+        t = y1; y1 = y2; y2 = t
+        t = x1; x1 = x2; x2 = t
+    if y0 > y1:
+        t = y0; y0 = y1; y1 = t
+        t = x0; x0 = x1; x1 = t
+
+    if y2 == y0 or y2 < 0 or y0 >= 240:
+        return
+
+    total_h: int = y2 - y0
+    y: int = y0
+    if y < 0:
+        y = 0
+    y_end: int = y2
+    if y_end > 239:
+        y_end = 239
+
+    while y <= y_end:
+        xa: int = x0 + ((x2 - x0) * (y - y0)) // total_h
+        xb: int = 0
+        if y < y1:
+            seg_h: int = y1 - y0
+            if seg_h > 0:
+                xb = x0 + ((x1 - x0) * (y - y0)) // seg_h
+            else:
+                xb = x0
+        else:
+            seg_h2: int = y2 - y1
+            if seg_h2 > 0:
+                xb = x1 + ((x2 - x1) * (y - y1)) // seg_h2
+            else:
+                xb = x1
+
+        if xa > xb:
+            t = xa; xa = xb; xb = t
+
+        if xa < 0:
+            xa = 0
+        if xb > 159:
+            xb = 159
+
+        row: int = y * 160
+        x: int = xa
+        while x <= xb:
+            b[row + x] = cor
+            x += 1
+        y += 1
 
 @micropython.viper
 def expandir_linha_2x(src: ptr16, dst: ptr16, offset: int):
@@ -97,7 +152,7 @@ def rgb565_swapped(r, g, b):
     c = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
     return ((c & 0xFF) << 8) | (c >> 8)
 
-# --- GERADORES DE MALHAS 3D (Compactados em arrays planos sem tuplas) ---
+# --- GERADORES DE MALHAS 3D ---
 
 def empacotar_malha(verts_list, faces_list):
     nv = len(verts_list)
@@ -105,7 +160,6 @@ def empacotar_malha(verts_list, faces_list):
     vx = array.array('f', [v[0] for v in verts_list])
     vy = array.array('f', [v[1] for v in verts_list])
     vz = array.array('f', [v[2] for v in verts_list])
-    # Cada face ocupa 6 inteiros: i0, i1, i2, cr, cg, cb
     f_data = array.array('H', [0] * (nf * 6))
     for k, (i0, i1, i2, (cr, cg, cb)) in enumerate(faces_list):
         base = k * 6
@@ -157,8 +211,9 @@ def criar_trefoil_knot(seg_u=30, seg_v=8, raio_tubo=0.34):
             nj = (j + 1) % seg_v
             p0, p1 = i * seg_v + j, ni * seg_v + j
             p2, p3 = ni * seg_v + nj, i * seg_v + nj
-            faces.append((p0, p1, p2, cor))
-            faces.append((p0, p2, p3, cor))
+            # Winding order corrigido para fora
+            faces.append((p0, p2, p1, cor))
+            faces.append((p0, p3, p2, cor))
     return empacotar_malha(verts, faces)
 
 def criar_estrela_icosaedrica(raio_base=0.95, raio_ponta=1.95):
@@ -233,8 +288,9 @@ def criar_capsula_orbital():
         b1, b2 = r_idx * seg, (r_idx + 1) * seg
         for k in range(seg):
             nk = (k + 1) % seg
-            faces.append((b1 + k, b1 + nk, b2 + nk, cor))
-            faces.append((b1 + k, b2 + nk, b2 + k, cor))
+            # Winding order corrigido para fora
+            faces.append((b1 + k, b2 + nk, b1 + nk, cor))
+            faces.append((b1 + k, b2 + k, b2 + nk, cor))
     for lado in (-1.0, 1.0):
         base = len(verts)
         x0, x1 = lado * 0.48, lado * 1.95
@@ -243,8 +299,8 @@ def criar_capsula_orbital():
             (x0, 0.51, -0.24), (x1, 0.51, -0.24), (x1, 0.51, 0.24), (x0, 0.51, 0.24),
         ])
         faces.extend([
-            (base, base+1, base+2, (20, 170, 255)), (base, base+2, base+3, (20, 170, 255)),
-            (base+4, base+6, base+5, (15, 90, 180)), (base+4, base+7, base+6, (15, 90, 180)),
+            (base, base+2, base+1, (20, 170, 255)), (base, base+3, base+2, (20, 170, 255)),
+            (base+4, base+5, base+6, (15, 90, 180)), (base+4, base+6, base+7, (15, 90, 180)),
         ])
     return empacotar_malha(verts, faces)
 
@@ -257,7 +313,6 @@ fabricas_modelos = [
 
 modos_nome = ["PHONG METAL", "HIBRIDO CAD", "RAIO-X 3D"]
 
-# Buffers pre-alocados para transformacao 3D sem fragmentar a RAM
 MAX_V = 300
 MAX_F = 520
 rx = array.array('f', [0.0] * MAX_V)
@@ -266,7 +321,6 @@ rz = array.array('f', [0.0] * MAX_V)
 px = array.array('h', [0] * MAX_V)
 py = array.array('h', [0] * MAX_V)
 
-# Buffers pre-alocados de faces visiveis (evita criar tuplas no loop!)
 vis_z = array.array('f', [0.0] * MAX_F)
 vis_idx = array.array('H', [0] * MAX_F)
 vis_cor = array.array('H', [0] * MAX_F)
@@ -280,7 +334,6 @@ def carregar_modelo(idx):
 
 modelo_idx = 0
 nome_modelo, (nv, vx_arr, vy_arr, vz_arr, nf, f_data) = carregar_modelo(modelo_idx)
-print("RAM livre estavel:", gc.mem_free(), "bytes")
 
 shader_idx = 0
 zoom_3d = 132.0
@@ -382,7 +435,6 @@ while True:
 
     desenhar_grade_chao(cy, sy, zoom_3d)
 
-    # Transformacao 3D nos buffers pre-alocados (zero alocacao de heap!)
     dist_cam = 4.6
     for i in range(nv):
         x = vx_arr[i]
@@ -447,7 +499,6 @@ while True:
                 )
                 n_vis += 1
 
-        # Insertion sort in-place (0 bytes alocados, rapidissimo em listas quase ordenadas!)
         for i in range(1, n_vis):
             kz = vis_z[i]
             ki = vis_idx[i]
@@ -471,19 +522,7 @@ while True:
             x1, y1 = px[i1], py[i1]
             x2, y2 = px[i2], py[i2]
 
-            poly_pts[0] = x0 & 0xFF
-            poly_pts[1] = (x0 >> 8) & 0xFF
-            poly_pts[2] = y0 & 0xFF
-            poly_pts[3] = (y0 >> 8) & 0xFF
-            poly_pts[4] = x1 & 0xFF
-            poly_pts[5] = (x1 >> 8) & 0xFF
-            poly_pts[6] = y1 & 0xFF
-            poly_pts[7] = (y1 >> 8) & 0xFF
-            poly_pts[8] = x2 & 0xFF
-            poly_pts[9] = (x2 >> 8) & 0xFF
-            poly_pts[10] = y2 & 0xFF
-            poly_pts[11] = (y2 >> 8) & 0xFF
-            fb.poly(0, 0, poly_pts, vis_cor[m], True)
+            preencher_triangulo_viper(buf, x0, y0, x1, y1, x2, y2, vis_cor[m])
 
             if shader_idx == 1:
                 fb.line(x0, y0, x1, y1, cor_borda_cad)
